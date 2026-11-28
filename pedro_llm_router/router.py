@@ -205,11 +205,7 @@ class FailoverRouter:
         Yields tokens del intento exitoso.
         Escribe [succeeded, total_tokens, attempts] en result_holder al terminar.
 
-        Excepción al backoff: en un 429 se respeta la cabecera Retry-After. Los
-        tiers gratuitos recargan la ventana de golpe (no gradualmente), así que
-        esperar el tiempo exacto que indica el provider es lo correcto; el
-        backoff exponencial solo desperdiciaría cuota. Si el 429 no trae
-        Retry-After no se reintenta: se pasa al siguiente modelo.
+        Excepción al backoff: en un 429 la espera la decide _espera_429.
 
         Patrón result_holder: los async generators de Python no pueden usar
         `return value` hacia el caller que itera con `async for`, así que
@@ -223,9 +219,6 @@ class FailoverRouter:
             if attempt_num > 0:
                 if retry_after is not None:
                     delay = retry_after
-                    logger.info(
-                        "Retry-After %.2fs antes del intento %d en %s", delay, attempt_num, model,
-                    )
                 else:
                     delay = (self.config.delayBetweenRetriesMs / 1000) * (2 ** (attempt_num - 1))
                     logger.debug("Backoff %.2fs antes del intento %d en %s", delay, attempt_num, model)
@@ -270,28 +263,11 @@ class FailoverRouter:
                                 response.status_code, model, attempt_num, error_detail[:100],
                             )
                             if response.status_code == 429:
-                                retry_after = _parse_retry_after(
-                                    response.headers.get("Retry-After")
+                                retry_after = self._espera_429(
+                                    model, attempt_num,
+                                    response.headers.get("Retry-After"),
                                 )
-                                max_wait = self.config.timeoutMs / 1000
-                                if retry_after is None:
-                                    # Sin Retry-After, reintentar no aporta: el provider no
-                                    # dice cuándo se libera la cuota.
-                                    logger.warning(
-                                        "429 de %s sin Retry-After — pasando al siguiente modelo",
-                                        model,
-                                    )
-                                    abandon_model = True
-                                elif retry_after > max_wait:
-                                    # Bloquear más que el timeout no compensa habiendo más
-                                    # modelos en la cadena.
-                                    logger.warning(
-                                        "429 de %s con Retry-After %.0fs > timeout %.0fs — "
-                                        "pasando al siguiente modelo",
-                                        model, retry_after, max_wait,
-                                    )
-                                    retry_after = None
-                                    abandon_model = True
+                                abandon_model = retry_after is None
                         elif response.status_code >= 400:
                             body = await response.aread()
                             error_type = f"http_{response.status_code}"
@@ -349,6 +325,34 @@ class FailoverRouter:
                 break
 
         result_holder.append((False, total_tokens, attempts))
+
+    def _espera_429(self, model: str, attempt_num: int, cabecera: str | None) -> float | None:
+        """
+        Segundos a esperar antes de repetir el mismo modelo tras un 429, o None
+        si hay que pasar al siguiente.
+
+        Un 429 suele ser "demasiadas peticiones seguidas": el modelo funciona y
+        se libera en segundos. Con Retry-After se espera exactamente eso; sin la
+        cabecera, delay429Ms doblándose en cada intento. Si el provider pide más
+        de maxRetryAfterMs (cuota diaria, por ejemplo) no compensa bloquear.
+        """
+        if attempt_num + 1 >= self.config.retryPerModel:
+            return None  # no quedan intentos
+        maximo = self.config.maxRetryAfterMs / 1000
+        espera = _parse_retry_after(cabecera)
+        if espera is None:
+            if self.config.delay429Ms <= 0:
+                logger.warning("429 de %s sin Retry-After — pasando al siguiente modelo", model)
+                return None
+            espera = min((self.config.delay429Ms / 1000) * (2 ** attempt_num), maximo)
+        elif espera > maximo:
+            logger.warning(
+                "429 de %s con Retry-After %.0fs > máximo %.0fs — pasando al siguiente modelo",
+                model, espera, maximo,
+            )
+            return None
+        logger.warning("429 de %s — esperando %.0fs para repetir el mismo modelo", model, espera)
+        return espera
 
     def _make_attempt(
         self,

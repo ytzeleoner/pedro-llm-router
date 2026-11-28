@@ -17,6 +17,8 @@ from pedro_llm_router import FailoverRouter, RouterConfig, ChatMessage, RouteMet
 | `retryPerModel` | int | 3 | Reintentos por modelo antes de pasar al siguiente |
 | `delayBetweenRetriesMs` | int | 1000 | Base del backoff: `delay = (base/1000) × 2^intento` |
 | `timeoutMs` | int | 30000 | Timeout total por intento |
+| `maxRetryAfterMs` | int | 60000 | Espera máxima en un 429; si piden más, siguiente modelo |
+| `delay429Ms` | int | 5000 | Espera base en un 429 sin `Retry-After` (se dobla; 0 = no esperar) |
 | `neverGiveUp` | bool | False | Si True, reinicia el ciclo de modelos en lugar de lanzar RouterError |
 
 Es serializable con `.model_dump_json()` / `RouterConfig(**json.loads(...))` — úsalo para guardar/cargar en Drive.

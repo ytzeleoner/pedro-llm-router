@@ -303,49 +303,88 @@ async def test_429_con_retry_after_reintenta_mismo_modelo(config, mock_orcaroute
     assert esperas == [3.0], "debe esperar los 3s del header, no el backoff"
 
 
-@pytest.mark.asyncio
-async def test_429_sin_retry_after_salta_de_modelo(config, mock_all_providers):
-    """Sin el header no se reintenta: el provider no dice cuándo se libera la cuota."""
-    orca = mock_all_providers.post("https://api.orcarouter.ai/v1/chat/completions").mock(
-        return_value=Response(429, json={"error": "rate limit"})
+def _esperas_simuladas(monkeypatch) -> list[float]:
+    esperas: list[float] = []
+
+    async def fake_sleep(delay):
+        esperas.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    return esperas
+
+
+async def _ganador(config) -> str | None:
+    async for item in FailoverRouter(config).stream([ChatMessage(role="user", content="hi")]):
+        if isinstance(item, RouteMetadata):
+            return item.winning_model
+
+
+def _orca_y_reserva(mock, respuestas_orca):
+    orca = mock.post("https://api.orcarouter.ai/v1/chat/completions").mock(
+        side_effect=respuestas_orca
     )
-    mock_all_providers.post("https://openrouter.ai/api/v1/chat/completions").mock(
+    mock.post("https://openrouter.ai/api/v1/chat/completions").mock(
         return_value=Response(200, content=sse_response(["ok"]))
     )
-    config.models = ["orca:tencent/hy3-free", "anthropic/claude-3.5-sonnet"]
+    return orca
 
-    router = FailoverRouter(config)
-    metadata: RouteMetadata | None = None
-    async for item in router.stream([ChatMessage(role="user", content="hi")]):
-        if isinstance(item, RouteMetadata):
-            metadata = item
 
-    assert orca.call_count == 1, "no debe reintentar sin Retry-After"
-    assert metadata is not None
-    assert metadata.winning_model == "anthropic/claude-3.5-sonnet"
+MODELOS_429 = ["orca:tencent/hy3-free", "anthropic/claude-3.5-sonnet"]
 
 
 @pytest.mark.asyncio
-async def test_429_con_retry_after_mayor_que_timeout_salta_de_modelo(config, mock_all_providers):
-    """Bloquear más que el timeout no compensa habiendo más modelos."""
-    orca = mock_all_providers.post("https://api.orcarouter.ai/v1/chat/completions").mock(
-        return_value=Response(429, headers={"Retry-After": "600"}, json={"error": "rate limit"})
-    )
-    mock_all_providers.post("https://openrouter.ai/api/v1/chat/completions").mock(
-        return_value=Response(200, content=sse_response(["ok"]))
-    )
-    config.timeoutMs = 5000  # 5s < 600s
-    config.models = ["orca:tencent/hy3-free", "anthropic/claude-3.5-sonnet"]
+async def test_429_sin_retry_after_espera_y_repite_el_mismo_modelo(config, mock_all_providers, monkeypatch):
+    esperas = _esperas_simuladas(monkeypatch)
+    _orca_y_reserva(mock_all_providers, [
+        Response(429), Response(429), Response(200, content=sse_response(["ok"])),
+    ])
+    config.models, config.retryPerModel = MODELOS_429, 3
 
-    router = FailoverRouter(config)
-    metadata: RouteMetadata | None = None
-    async for item in router.stream([ChatMessage(role="user", content="hi")]):
-        if isinstance(item, RouteMetadata):
-            metadata = item
+    assert await _ganador(config) == "orca:tencent/hy3-free"
+    assert esperas == [5.0, 10.0]
 
+
+@pytest.mark.asyncio
+async def test_429_persistente_agota_intentos_y_pasa_al_siguiente(config, mock_all_providers, monkeypatch):
+    esperas = _esperas_simuladas(monkeypatch)
+    orca = _orca_y_reserva(mock_all_providers, [Response(429)] * 3)
+    config.models, config.retryPerModel = MODELOS_429, 3
+
+    assert await _ganador(config) == "anthropic/claude-3.5-sonnet"
+    assert orca.call_count == 3
+    assert esperas == [5.0, 10.0], "tras el último intento no se espera"
+
+
+@pytest.mark.asyncio
+async def test_429_con_delay429_a_cero_salta_de_modelo(config, mock_all_providers):
+    orca = _orca_y_reserva(mock_all_providers, [Response(429)])
+    config.models, config.delay429Ms = MODELOS_429, 0
+
+    assert await _ganador(config) == "anthropic/claude-3.5-sonnet"
     assert orca.call_count == 1
-    assert metadata is not None
-    assert metadata.winning_model == "anthropic/claude-3.5-sonnet"
+
+
+@pytest.mark.asyncio
+async def test_429_espera_mas_que_el_timeout_si_cabe_en_el_maximo(config, mock_all_providers, monkeypatch):
+    """Los límites por minuto pueden pedir más que el timeout de la petición."""
+    esperas = _esperas_simuladas(monkeypatch)
+    _orca_y_reserva(mock_all_providers, [
+        Response(429, headers={"Retry-After": "45"}),
+        Response(200, content=sse_response(["ok"])),
+    ])
+    config.models, config.timeoutMs = MODELOS_429, 5000
+
+    assert await _ganador(config) == "orca:tencent/hy3-free"
+    assert esperas == [45.0]
+
+
+@pytest.mark.asyncio
+async def test_429_con_retry_after_mayor_que_el_maximo_salta_de_modelo(config, mock_all_providers):
+    orca = _orca_y_reserva(mock_all_providers, [Response(429, headers={"Retry-After": "600"})])
+    config.models = MODELOS_429
+
+    assert await _ganador(config) == "anthropic/claude-3.5-sonnet"
+    assert orca.call_count == 1
 
 
 @pytest.mark.asyncio

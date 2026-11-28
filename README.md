@@ -69,6 +69,8 @@ RouterConfig(
     retryPerModel=3,           # reintentos antes de pasar al siguiente modelo
     delayBetweenRetriesMs=1000,  # base del backoff exponencial
     timeoutMs=30000,           # timeout por intento
+    maxRetryAfterMs=60000,     # espera máxima aceptada en un 429
+    delay429Ms=5000,           # espera base en un 429 sin Retry-After (0 = no esperar)
     neverGiveUp=False,         # si True, cicla infinitamente entre modelos
 )
 ```
@@ -107,11 +109,12 @@ Si todos los modelos fallan:
 
 ### Rate limits (429)
 
-Un 429 no usa el backoff exponencial, sino la cabecera `Retry-After` (segundos o fecha HTTP):
+Un 429 suele significar demasiadas peticiones seguidas, así que el router espera y repite el mismo modelo en vez de descartarlo:
 
-- **Con `Retry-After`** dentro de `timeoutMs`: espera ese tiempo exacto y reintenta el mismo modelo. Los tiers gratuitos recargan la ventana de golpe, no gradualmente, así que el backoff exponencial solo desperdiciaría cuota.
-- **Con `Retry-After` mayor que `timeoutMs`**: pasa al siguiente modelo — bloquear minutos no compensa habiendo más modelos en la cadena.
-- **Sin `Retry-After`**: pasa al siguiente modelo. El provider no dice cuándo se libera la cuota, así que reintentar a ciegas no aporta.
+- **Con `Retry-After`** (segundos o fecha HTTP): espera ese tiempo exacto.
+- **Sin `Retry-After`**: espera `delay429Ms` (5 s), doblándose en cada intento. Con `0` pasa al siguiente modelo.
+- **Con `Retry-After` mayor que `maxRetryAfterMs`** (60 s): pasa al siguiente modelo.
+- Cuenta como intento: tras `retryPerModel` intentos pasa al siguiente. Con `retryPerModel=1` nunca espera.
 
 ## Playground
 

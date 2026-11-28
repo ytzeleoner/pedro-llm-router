@@ -17,6 +17,9 @@ class RouterConfig(BaseModel):
     retryPerModel: int = 3
     delayBetweenRetriesMs: int = 1000
     timeoutMs: int = 30000
+    # Espera en un 429 (limite de ritmo), antes de volver a probar el mismo modelo.
+    maxRetryAfterMs: int = 60000      # si el provider pide mas, se pasa al siguiente
+    delay429Ms: int = 5000            # sin Retry-After: base, se dobla; 0 = no esperar
     neverGiveUp: bool = False
 
 
