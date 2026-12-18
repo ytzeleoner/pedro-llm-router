@@ -231,6 +231,7 @@ class FailoverRouter:
             error_detail: str | None = None
             success = False
             attempt_tokens = 0
+            provider_tokens = None
             abandon_model = False
 
             try:
@@ -288,6 +289,12 @@ class FailoverRouter:
                                     break
                                 try:
                                     chunk = json.loads(data)
+                                    extra = chunk.get("x_groq")
+                                    usage = chunk.get("usage") or (extra.get("usage") if isinstance(extra, dict) else None)
+                                    if isinstance(usage, dict):
+                                        count = usage.get("total_tokens")
+                                        if type(count) is int and count >= 0:
+                                            provider_tokens = count
                                     delta = (
                                         chunk.get("choices", [{}])[0]
                                         .get("delta", {})
@@ -314,7 +321,7 @@ class FailoverRouter:
 
             attempts.append(self._make_attempt(
                 model, attempt_num, attempt_start_ts,
-                attempt_tokens, success, error_type, error_detail,
+                attempt_tokens, success, error_type, error_detail, provider_tokens,
             ))
 
             if success:
@@ -363,6 +370,7 @@ class FailoverRouter:
         success: bool,
         error_type: str | None,
         error_detail: str | None,
+        provider_tokens: int | None = None,
     ) -> AttemptRecord:
         ended_at = time.time()
         return AttemptRecord(
@@ -375,6 +383,7 @@ class FailoverRouter:
             error_type=error_type,
             error_detail=error_detail,
             tokens_received=tokens,
+            provider_tokens=provider_tokens,
         )
 
     def _build_metadata(

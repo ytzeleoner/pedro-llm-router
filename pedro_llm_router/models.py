@@ -38,6 +38,8 @@ class AttemptRecord(BaseModel):
     error_type: str | None = None
     error_detail: str | None = None
     tokens_received: int = 0
+    # Consumo declarado por el proveedor, distinto de los fragmentos recibidos.
+    provider_tokens: int | None = None
 
 
 class RouteMetadata(BaseModel):

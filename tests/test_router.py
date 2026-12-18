@@ -24,6 +24,15 @@ from .conftest import sse_response
 
 # ── API pública estable ────────────────────────────────────────────────────────
 
+@pytest.mark.asyncio
+async def test_usage_separado_de_fragmentos(config, mock_openrouter):
+    data = b'data: {"choices":[{"delta":{"content":"hola"}}]}\n\ndata: {"choices":[],"usage":{"total_tokens":81}}\n\ndata: [DONE]\n\n'
+    mock_openrouter.post("/api/v1/chat/completions").mock(return_value=Response(200, content=data))
+    items = [item async for item in FailoverRouter(config).stream([ChatMessage(role="user", content="hola")])]
+    assert items[-1].total_tokens == 1
+    assert items[-1].attempts[0].provider_tokens == 81
+
+
 def test_api_publica():
     assert hasattr(pedro_llm_router, "FailoverRouter")
     assert hasattr(pedro_llm_router, "RouterConfig")
